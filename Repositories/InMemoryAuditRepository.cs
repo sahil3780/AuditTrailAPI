@@ -13,8 +13,4 @@ public class InMemoryAuditRepository : IAuditRepository
         return Task.CompletedTask;
     }
 
-    public Task<IEnumerable<AuditEntry>> GetAllAsync()
-    {
-        return Task.FromResult(_store.Values.AsEnumerable());
-    }
 }

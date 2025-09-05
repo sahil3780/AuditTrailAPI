@@ -1,29 +1,33 @@
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Logging;
 
 [ApiController]
 [Route("api/[controller]")]
 public class AuditController : ControllerBase
 {
     private readonly IAuditService _auditService;
+    private readonly ILogger<AuditController> _logger;
 
-    public AuditController(IAuditService auditService)
+    public AuditController(IAuditService auditService, ILogger<AuditController> logger)
     {
         _auditService = auditService;
+        _logger = logger;
     }
 
-    // POST api/audit
     [HttpPost]
-    public async Task<ActionResult<AuditResponse>> Post([FromBody] AuditRequest request)
+    public async Task<ActionResult<AuditEntry>> Post([FromBody] AuditRequest request)
     {
-        var entry = await _auditService.CreateAuditAsync(request);
-        return Ok(new AuditResponse { Entry = entry });
-    }
-
-    // GET api/audit
-    [HttpGet]
-    public async Task<ActionResult> GetAll([FromServices] IAuditRepository repo)
-    {
-        var items = await repo.GetAllAsync();
-        return Ok(items);
+        try
+        {
+            _logger.LogInformation("Received audit request for entity: {EntityName}", request.EntityName);
+            var entry = await _auditService.CreateAuditAsync(request);
+            _logger.LogInformation("Audit entry created with ID: {Id}", entry.Id);
+            return Ok(entry);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Error creating audit entry for entity: {EntityName}", request.EntityName);
+            return StatusCode(500, "An error occurred while processing the request.");
+        }
     }
 }

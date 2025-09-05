@@ -3,160 +3,137 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
+using System.Text.Json.Serialization;
 using System.Threading.Tasks;
+using Microsoft.Extensions.Logging;
+using Newtonsoft.Json;
 
 public class AuditService : IAuditService
 {
     private readonly IAuditRepository _repo;
+    private readonly ILogger<AuditService> _logger;
 
-    public AuditService(IAuditRepository repo)
+    public AuditService(IAuditRepository repo, ILogger<AuditService> logger)
     {
         _repo = repo;
+        _logger = logger;
     }
 
     public async Task<AuditEntry> CreateAuditAsync(AuditRequest request)
     {
-        if (request.Before == null && request.After == null)
-            throw new ArgumentException("Both Before and After cannot be null.");
+        try
+        {
+            _logger.LogInformation("Starting audit creation for entity: {EntityName}, User: {UserId}", request.EntityName, request.UserId);
 
-        var entry = new AuditEntry
-        {
-            Action = DetermineAction(request.Before, request.After),
-            EntityName = request.EntityName,
-            EntityId = request.EntityId,
-            UserId = string.IsNullOrWhiteSpace(request.UserId) ? "system" : request.UserId,
-            TimestampUtc = DateTime.UtcNow
-        };
+            if (request.Before == null && request.After == null)
+            {
+                _logger.LogWarning("Both Before and After are null for entity: {EntityName}", request.EntityName);
+                throw new ArgumentException("Both Before and After cannot be null.");
+            }
 
-        if (entry.Action == AuditAction.Created)
-        {
-            entry.Changes = CompareObjects(null, request.After);
-        }
-        else if (entry.Action == AuditAction.Deleted)
-        {
-            entry.Changes = CompareObjects(request.Before, null);
-        }
-        else // Updated
-        {
-            entry.Changes = CompareObjects(request.Before, request.After);
-        }
+            var entry = new AuditEntry
+            {
+                Action = DetermineAction(request.Before, request.After),
+                EntityName = request.EntityName,
+                EntityId = request.EntityId,
+                UserId = string.IsNullOrWhiteSpace(request.UserId) ? "system" : request.UserId,
+                TimestampUtc = DateTime.UtcNow
+            };
 
-        await _repo.SaveAsync(entry);
-        return entry;
+            if (entry.Action == AuditAction.Created)
+            {
+                entry.Changes = CompareObjects(null, request.After);
+            }
+            else if (entry.Action == AuditAction.Deleted)
+            {
+                entry.Changes = CompareObjects(request.Before, null);
+            }
+            else // Updated
+            {
+                entry.Changes = CompareObjects(request.Before, request.After);
+            }
+
+            await _repo.SaveAsync(entry);
+            _logger.LogInformation("Audit entry created and saved. ID: {Id}, Action: {Action}", entry.Id, entry.Action);
+            return entry;
+        }
+        catch (ArgumentException ex)
+        {
+            _logger.LogError(ex, "Invalid audit request for entity: {EntityName}", request.EntityName);
+            throw;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Unexpected error during audit creation for entity: {EntityName}", request.EntityName);
+            throw;
+        }
     }
 
     private static AuditAction DetermineAction(object? before, object? after)
     {
-        if (before == null && after != null) return AuditAction.Created;
-        if (before != null && after == null) return AuditAction.Deleted;
-        return AuditAction.Updated;
+        return (before == null && after != null) ? AuditAction.Created
+             : (before != null && after == null) ? AuditAction.Deleted
+             : AuditAction.Updated;
     }
 
     private static List<AuditChange> CompareObjects(object? before, object? after)
     {
         var changes = new List<AuditChange>();
-
-        if (before == null && after != null)
+        try
         {
-            foreach (var kv in ObjectToDictionary(after))
+            if (before == null && after != null)
             {
-                changes.Add(new AuditChange
+                foreach (var kv in JsonConvert.DeserializeObject<Dictionary<string, string>>(after.ToString()))
                 {
-                    Column = kv.Key,
-                    OldValue = null,
-                    NewValue = kv.Value
-                });
+                    changes.Add(new AuditChange
+                    {
+                        Column = kv.Key,
+                        OldValue = null,
+                        NewValue = kv.Value
+                    });
+                }
+                return changes;
             }
-            return changes;
-        }
 
-        if (before != null && after == null)
-        {
-            foreach (var kv in ObjectToDictionary(before))
+            if (before != null && after == null)
             {
-                changes.Add(new AuditChange
+                foreach (var kv in JsonConvert.DeserializeObject<Dictionary<string, string>>(before.ToString()))
                 {
-                    Column = kv.Key,
-                    OldValue = kv.Value,
-                    NewValue = null
-                });
+                    changes.Add(new AuditChange
+                    {
+                        Column = kv.Key,
+                        OldValue = kv.Value,
+                        NewValue = null
+                    });
+                }
+                return changes;
             }
-            return changes;
-        }
 
-        var beforeDict = ObjectToDictionary(before!);
-        var afterDict = ObjectToDictionary(after!);
+            var beforeDict = JsonConvert.DeserializeObject<Dictionary<string, string>>(before.ToString());
+            var afterDict = JsonConvert.DeserializeObject<Dictionary<string, string>>(after.ToString());
 
-        var keys = new HashSet<string>(beforeDict.Keys, StringComparer.OrdinalIgnoreCase);
-        keys.UnionWith(afterDict.Keys);
-
-        foreach (var key in keys)
-        {
-            beforeDict.TryGetValue(key, out var bVal);
-            afterDict.TryGetValue(key, out var aVal);
-
-            if (AreEqual(bVal, aVal)) continue;
-
-            changes.Add(new AuditChange
+            foreach (var key in beforeDict.Keys.Union(afterDict.Keys))
             {
-                Column = key,
-                OldValue = bVal,
-                NewValue = aVal
-            });
-        }
+                beforeDict.TryGetValue(key, out var oldValue);
+                afterDict.TryGetValue(key, out var newValue);
 
+                if (oldValue != newValue)
+                {
+                    changes.Add(new AuditChange
+                    {
+                        Column = key,
+                        OldValue = oldValue,
+                        NewValue = newValue
+                    });
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            
+            throw new Exception("Error comparing objects for audit changes.", ex);
+        }
         return changes;
     }
 
-    private static bool AreEqual(object? a, object? b)
-    {
-        if (a == null && b == null) return true;
-        if (a == null || b == null) return false;
-
-        if (a is IEnumerable aEnum && b is IEnumerable bEnum && !(a is string) && !(b is string))
-        {
-            var aList = aEnum.Cast<object?>().ToList();
-            var bList = bEnum.Cast<object?>().ToList();
-            if (aList.Count != bList.Count) return false;
-            for (int i = 0; i < aList.Count; i++)
-            {
-                if (!AreEqual(aList[i], bList[i])) return false;
-            }
-            return true;
-        }
-
-        return a.Equals(b);
-    }
-
-    private static Dictionary<string, object?> ObjectToDictionary(object obj)
-    {
-        if (obj is IDictionary<string, object?> dict)
-            return new Dictionary<string, object?>(dict, StringComparer.OrdinalIgnoreCase);
-
-        var result = new Dictionary<string, object?>(StringComparer.OrdinalIgnoreCase);
-        var type = obj.GetType();
-
-        if (type.FullName == "System.Text.Json.JsonElement")
-        {
-            result["Value"] = obj.ToString();
-            return result;
-        }
-
-        var props = type.GetProperties(BindingFlags.Public | BindingFlags.Instance);
-        foreach (var p in props)
-        {
-            if (p.GetIndexParameters().Length > 0) continue;
-            object? val;
-            try { val = p.GetValue(obj); } catch { val = null; }
-            result[p.Name] = val;
-        }
-
-        var fields = type.GetFields(BindingFlags.Public | BindingFlags.Instance);
-        foreach (var f in fields)
-        {
-            try { result[f.Name] = f.GetValue(obj); } catch { result[f.Name] = null; }
-        }
-
-        return result;
-    }
 }

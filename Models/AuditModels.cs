@@ -16,7 +16,7 @@ public class AuditEntry
     public string? EntityId { get; set; }
     public string UserId { get; set; } = "system";
     public DateTime TimestampUtc { get; set; } = DateTime.UtcNow;
-    public List<AuditChange> Changes { get; set; } = new List<AuditChange>();
+    public List<AuditChange> Changes { get; set; } 
 }
 
 public class AuditChange
