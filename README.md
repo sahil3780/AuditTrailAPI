@@ -12,7 +12,7 @@ Steps:
 1. Extract the zip and open a terminal in the project root.
 2. `dotnet restore`
 3. `dotnet run`
-4. Open `https://localhost:5001/swagger` (or the address printed) and test `POST /api/audit`.
+4. Open `https://localhost:62114/` (or the address printed) and test `POST /api/audit`.
 
 Example payloads:
 
